@@ -18,7 +18,8 @@ Steps
    those are handled too.
 3. Nominal geographic variables (census region/division, etc.) -> strings via
    dictionaries. Ordinal variables keep their numeric codes.
-4. Drop rows with no valid answer to CancerTrustDoctor (A3a).
+4. Reverse-code ordinal scales so higher = more (see REVERSE_CODE).
+5. Drop rows with no valid answer to CancerTrustDoctor (A3a).
 """
 
 import numpy as np
@@ -178,6 +179,38 @@ BORDERLINE_INAPPLICABLE = {
 }
 BORDERLINE_TO_ZERO = []   # e.g. ["ReasonTest (never had / unsure about genetic test)"]
 
+# Multi-category variables collapsed to 1/0 (any code not listed -> error;
+# a value of None means NaN)
+BINARY_RECODES = {
+    "smokeStat": {1: 1, 2: 0, 3: 0},               # Current = 1; Former/Never = 0
+    "ECigUse": {1: 1, 2: 0, 3: 0},                 # Current = 1; Former/Never = 0
+    "FamilyEverHadCancer2": {1: 1, 2: 0, 3: None}, # Yes = 1; No = 0; Not sure = NaN
+    "WearableDevTrackHealth2": {1: 1, 2: 0, 3: 0}, # Yes = 1; No / Never used = 0
+}
+
+# Ordinal scales reversed so that HIGHER = MORE (more trust / agreement / use).
+# value = max code of the scale; new = (max + 1) - old.
+# Codebook coding is 1 = most (e.g. "A lot", "Strongly agree", "Almost
+# everyday") through the highest code = least ("Not at all", "Strongly
+# disagree", "Never").
+REVERSE_CODE = {
+    "CancerTrustDoctor": 4,          # 4 = A lot ... 1 = Not at all
+    "EverythingCauseCancer": 4,      # 4 = Strongly agree ... 1 = Strongly disagree
+    "PreventNotPossible": 4,
+    "TooManyRecommendations": 4,
+    "CancerFatal": 4,
+    "FreqUseInternet": 6,            # 6 = More than once per day ... 1 = Never
+    "SocMed_Visited": 5,             # 5 = Almost everyday ... 1 = Never
+    "SocMed_SharedPers": 5,
+    "SocMed_SharedGen": 5,
+    "SocMed_Interacted": 5,
+    "SocMed_WatchedVid": 5,
+}
+# Not reversed: Education, IncomeRanges and PoliticalViewpoint (already
+# low -> high), and the derived scales PCCScale, ISEE_Scale, phq4 and
+# PROMIS_Isolation_t (already scored so higher = more of the named construct;
+# their direction is defined in the HINTS History Document, not the codebook).
+
 # --------------------------------------------------------------------------
 # Code -> string dictionaries for nominal variables
 # --------------------------------------------------------------------------
@@ -189,6 +222,24 @@ LABEL_MAPS = {
         8: "Mountain", 9: "Pacific",
     },
     "CENSREG": {1: "Northeast", 2: "Midwest", 3: "South", 4: "West"},
+    "BirthSex": {1: "Female", 2: "Male", 3: "Don't know"},
+    "MaritalStatus": {
+        1: "Married", 2: "Living as married or with a romantic partner",
+        3: "Divorced", 4: "Widowed", 5: "Separated",
+        6: "Single, never been married",
+    },
+    "RaceEthn": {
+        1: "Hispanic", 2: "Non-Hispanic White",
+        3: "Non-Hispanic Black or African American",
+        4: "Non-Hispanic American Indian or Alaska Native",
+        5: "Non-Hispanic Asian",
+        6: "Non-Hispanic Native Hawaiian or other Pacific Islander",
+        7: "Non-Hispanic Multiple Races Mentioned",
+    },
+    "SexualOrientation_Recode": {
+        1: "Lesbian or gay", 2: "Straight", 3: "Bisexual",
+        4: "Something else", 5: "Don't know",
+    },
     # blank string = Non-Appalachia (NOT missing)
     "APP_REGION": {" ": "Non-Appalachia", "A": "Appalachia"},
     "DRA": {1: "In the Mississippi Delta region",
@@ -201,8 +252,28 @@ LABEL_MAPS = {
 
 TARGET = "CancerTrustDoctor"
 
+# Variables used in the analysis (use clean_hints7(path, relevant_only=True)
+# to return only these columns).
+RELEVANT_VARS = [
+    "CancerTrustDoctor",
+    # demographic
+    "Age", "BirthSex", "WorkHrsPerWeek", "Education", "MaritalStatus",
+    "RaceEthn", "TotalHousehold", "PoliticalViewpoint", "IncomeRanges",
+    "SexualOrientation_Recode",
+    # health
+    "smokeStat", "phq4", "WeeklyMinutesModerateExercise", "ECigUse",
+    "AvgDrinksPerWeek", "PCCScale", "ISEE_Scale", "PROMIS_Isolation_t",
+    "EverHadCancer", "FamilyEverHadCancer2",
+    "EverythingCauseCancer", "PreventNotPossible", "TooManyRecommendations",
+    "CancerFatal",
+    # internet & technology
+    "FreqUseInternet", "WearableDevTrackHealth2",
+    "SocMed_Visited", "SocMed_SharedPers", "SocMed_SharedGen",
+    "SocMed_Interacted", "SocMed_WatchedVid",
+]
 
-def clean_hints7(path: str = DATA_PATH) -> pd.DataFrame:
+
+def clean_hints7(path: str = DATA_PATH, relevant_only: bool = False) -> pd.DataFrame:
     df = pd.read_stata(path, convert_categoricals=False)
 
     num_cols = df.select_dtypes(include="number").columns
@@ -233,6 +304,18 @@ def clean_hints7(path: str = DATA_PATH) -> pd.DataFrame:
         # exact match only, so APP_REGION's ' ' is left alone
         df[c] = df[c].where(~df[c].isin(MISSING_STR), np.nan)
 
+    # 2b. Collapse multi-category variables to 1/0
+    for c, mapping in BINARY_RECODES.items():
+        valid = set(df[c].dropna().unique())
+        assert valid <= set(mapping), f"{c} has unexpected values {valid - set(mapping)}"
+        df[c] = df[c].map(mapping).astype(float)
+
+    # 2c. Reverse-code ordinal scales (higher = more)
+    for c, top in REVERSE_CODE.items():
+        valid = set(df[c].dropna().unique())
+        assert valid <= set(range(1, top + 1)), f"{c} has unexpected values {valid}"
+        df[c] = (top + 1) - df[c]
+
     # 3. Codes -> strings for nominal variables
     for c, mapping in LABEL_MAPS.items():
         mapped = df[c].map(mapping)
@@ -242,7 +325,9 @@ def clean_hints7(path: str = DATA_PATH) -> pd.DataFrame:
 
     # 4. Drop rows with no valid answer to CancerTrustDoctor
     df = df.dropna(subset=[TARGET]).reset_index(drop=True)
-    return df
+    if relevant_only:
+        df = df[RELEVANT_VARS]
+    return df.copy()  # .copy() defragments the frame (avoids PerformanceWarning)
 
 
 if __name__ == "__main__":
