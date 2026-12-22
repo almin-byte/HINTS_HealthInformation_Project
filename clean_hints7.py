@@ -206,7 +206,7 @@ REVERSE_CODE = {
     "SocMed_Interacted": 5,
     "SocMed_WatchedVid": 5,
 }
-# Not reversed: Education, IncomeRanges and PoliticalViewpoint (already
+# Not reversed: IncomeRanges and PoliticalViewpoint (already
 # low -> high), and the derived scales PCCScale, ISEE_Scale, phq4 and
 # PROMIS_Isolation_t (already scored so higher = more of the named construct;
 # their direction is defined in the HINTS History Document, not the codebook).
@@ -223,18 +223,21 @@ LABEL_MAPS = {
     },
     "CENSREG": {1: "Northeast", 2: "Midwest", 3: "South", 4: "West"},
     "BirthSex": {1: "Female", 2: "Male", 3: "Don't know"},
+    # "Less than 8 years" and "8 through 11 years" are combined
+    "Education": {
+        1: "< High School", 2: "< High School", 3: "High School",
+        4: "Vocational or Technical", 5: "Some College",
+        6: "College", 7: "Postgraduate",
+    },
     "MaritalStatus": {
         1: "Married", 2: "Living as married or with a romantic partner",
         3: "Divorced", 4: "Widowed", 5: "Separated",
         6: "Single, never been married",
     },
+    # AIAN, NHPI and multiple-race respondents are grouped into "Other"
     "RaceEthn": {
-        1: "Hispanic", 2: "Non-Hispanic White",
-        3: "Non-Hispanic Black or African American",
-        4: "Non-Hispanic American Indian or Alaska Native",
-        5: "Non-Hispanic Asian",
-        6: "Non-Hispanic Native Hawaiian or other Pacific Islander",
-        7: "Non-Hispanic Multiple Races Mentioned",
+        1: "Hispanic", 2: "White", 3: "Black or African American",
+        4: "Other", 5: "Asian", 6: "Other", 7: "Other",
     },
     "SexualOrientation_Recode": {
         1: "Lesbian or gay", 2: "Straight", 3: "Bisexual",
@@ -328,6 +331,69 @@ def clean_hints7(path: str = DATA_PATH, relevant_only: bool = False) -> pd.DataF
     if relevant_only:
         df = df[RELEVANT_VARS]
     return df.copy()  # .copy() defragments the frame (avoids PerformanceWarning)
+
+
+def group_ages(age):
+    """Bin an age into '18-24', '26-39', '40-64' or '65+' (NaN -> NaN).
+
+    The requested bins leave out age 25. Those respondents are put in
+    '26-39' here; change the `age >= 25` line to `age >= 26` and add an
+    `elif age >= 25: return '18-24'` branch if you prefer the other side.
+    """
+    if pd.isna(age):
+        return np.nan
+    if age >= 65:
+        return "65+"
+    elif age >= 40:
+        return "40-64"
+    elif age >= 26:          # includes age 25 (see docstring)
+        return "26-39"
+    elif age >= 18:
+        return "18-25"
+    return np.nan            # under 18 (not in HINTS)
+
+
+WORKHRS_ORDER = ["Not Working", "0", "1-19", "20-34", "35-40", "41-49", "50+"]
+
+
+def group_workhrs(hrs, employed=None):
+    """Bin WorkHrsPerWeek into 'Not Working', '0', '1-19', '20-34', '35-40',
+    '41-49' or '50+' (NaN -> NaN).
+
+    Respondents reporting 0 hours are split using `employed` (the cleaned
+    Occupation2_Employed value, 1 = selected 'Employed', 0 = did not):
+      employed == 0   -> 'Not Working'
+      employed == 1   -> '0'  (employed but working 0 hours)
+      employed is NaN -> NaN  (cannot tell)
+    If `employed` is not supplied, every 0-hour respondent is labelled '0'.
+    Only the 0-hour group is split; people with hours > 0 are binned by hours
+    whatever their employment answer.
+
+    Non-integer hours are handled by the cutoffs (19.5 -> '1-19',
+    40.5 -> '41-49').
+
+    Usage:
+        df["WorkHrsGroup"] = df.apply(
+            lambda r: group_workhrs(r["WorkHrsPerWeek"], r["Occupation2_Employed"]),
+            axis=1)
+    """
+    if pd.isna(hrs):
+        return np.nan
+    if hrs <= 0:
+        if employed is None:
+            return "0"
+        if pd.isna(employed):
+            return np.nan
+        return "0" if employed == 1 else "Not Working"
+    elif hrs < 20:
+        return "1-19"
+    elif hrs < 35:
+        return "20-34"
+    elif hrs <= 40:
+        return "35-40"
+    elif hrs < 50:
+        return "41-49"
+    return "50+"
 
 
 if __name__ == "__main__":
